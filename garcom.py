@@ -1,4 +1,3 @@
-
 import os
 import json
 from datetime import datetime, timezone, timedelta
@@ -6,11 +5,9 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 from urllib.error import URLError, HTTPError
 
-
 ATIVOS = ["EUR/USD", "GBP/USD", "USD/JPY"]
 INTERVALO = 5
 LIMITE_CANDLES = 100
-
 
 def buscar_candles(ativo):
     chave = os.getenv("TWELVE_DATA_API_KEY")
@@ -70,8 +67,7 @@ def buscar_candles(ativo):
         raise Exception("Cotação antiga ou mercado fechado.")
 
     return candles
-
-
+    
 def calcular_ema(valores, periodo):
     fator = 2 / (periodo + 1)
     ema = valores[0]
@@ -80,7 +76,6 @@ def calcular_ema(valores, periodo):
         ema = (valor * fator) + (ema * (1 - fator))
 
     return ema
-
 
 def calcular_rsi(valores, periodo=14):
     ganhos = []
@@ -100,7 +95,6 @@ def calcular_rsi(valores, periodo=14):
 
     rs = media_ganho / media_perda
     return 100 - (100 / (1 + rs))
-
 
 def analisar_estrategia(candles, estrategia):
     fechamentos = [c["close"] for c in candles]
@@ -185,7 +179,6 @@ def analisar_estrategia(candles, estrategia):
         "preco": atual["close"],
         "rsi": round(rsi, 2)
     }
-
 
 def analisar_mercado(estrategia, id_user):
     estrategia = str(estrategia).upper().strip()
