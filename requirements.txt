@@ -1,9 +1,7 @@
-fastapi
-uvicorn
-yfinance
-pandas
-pandas-ta
-flask
+Flask
 flask-cors
 gunicorn
+requests
+pandas
 numpy
+yfinance
