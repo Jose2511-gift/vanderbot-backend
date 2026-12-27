@@ -1,4 +1,3 @@
-
 import logging
 import os
 from datetime import datetime, timezone, timedelta
@@ -8,6 +7,11 @@ import requests
 logger = logging.getLogger("WANDER_ROBOT_FOREX")
 
 API_URL = "https://api.twelvedata.com/time_series"
+GEMINI_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/"
+    "models/gemini-3.5-flash-lite:generateContent"
+)
+FUSO_BRT = timezone(timedelta(hours=-3), "America/Sao_Paulo")
 
 ATIVOS_FOREX = {
     "EUR/USD": "EUR/USD",
@@ -173,6 +177,178 @@ def calcular_adx(candles, periodo=14):
     return adx
 
 
+def calcular_atr_series(candles, periodo=14):
+    """Retorna a série ATR de Wilder calculada somente com candles fechados."""
+    if len(candles) < periodo + 1:
+        return []
+
+    ranges = []
+    for i in range(1, len(candles)):
+        atual = candles[i]
+        anterior = candles[i - 1]
+        tr = max(
+            atual["maxima"] - atual["minima"],
+            abs(atual["maxima"] - anterior["fechamento"]),
+            abs(atual["minima"] - anterior["fechamento"])
+        )
+        ranges.append(tr)
+
+    if len(ranges) < periodo:
+        return []
+
+    atr = sum(ranges[:periodo]) / periodo
+    valores = [atr]
+    for valor in ranges[periodo:]:
+        atr = ((atr * (periodo - 1)) + valor) / periodo
+        valores.append(atr)
+    return valores
+
+
+def calcular_volatilidade(candles, preco):
+    atrs = calcular_atr_series(candles, 14)
+    if not atrs or preco <= 0:
+        return {
+            "atr": None,
+            "volatilidade_pct": None,
+            "volatilidade_indice": None,
+            "volatilidade_classificacao": "INDEFINIDA"
+        }
+
+    atr_atual = atrs[-1]
+    base = sorted(atrs[-20:])
+    meio = len(base) // 2
+    mediana = (base[meio] if len(base) % 2 else
+               (base[meio - 1] + base[meio]) / 2)
+    indice = (atr_atual / mediana * 100) if mediana > 0 else 100.0
+
+    if indice < 80:
+        classificacao = "BAIXA"
+    elif indice > 120:
+        classificacao = "ALTA"
+    else:
+        classificacao = "MODERADA"
+
+    return {
+        "atr": round(atr_atual, 6),
+        "volatilidade_pct": round((atr_atual / preco) * 100, 4),
+        "volatilidade_indice": round(indice, 1),
+        "volatilidade_classificacao": classificacao
+    }
+
+
+def calcular_indice_confluencia(sinal, tendencia, preco, ema9, ema21, ema50, rsi, macd, adx):
+    """Pontuação heurística de alinhamento técnico; não é probabilidade de acerto."""
+    if sinal not in ("COMPRA", "VENDA"):
+        return None
+
+    pontos = 0
+    if sinal == "COMPRA":
+        if tendencia == "ALTA":
+            pontos += 25
+        if preco > ema9:
+            pontos += 15
+        if 40 <= rsi <= 65:
+            pontos += 15
+        elif 35 <= rsi < 40 or 65 < rsi <= 70:
+            pontos += 7
+        if macd > 0:
+            pontos += 20
+    else:
+        if tendencia == "BAIXA":
+            pontos += 25
+        if preco < ema9:
+            pontos += 15
+        if 35 <= rsi <= 60:
+            pontos += 15
+        elif 30 <= rsi < 35 or 60 < rsi <= 65:
+            pontos += 7
+        if macd < 0:
+            pontos += 20
+
+    if adx >= 25:
+        pontos += 25
+    elif adx >= 20:
+        pontos += 15
+    elif adx >= 15:
+        pontos += 8
+
+    return max(0, min(100, int(round(pontos))))
+
+
+def interpretar_com_ia(resultados):
+    """Uma chamada Gemini por varredura. A IA comenta, mas nunca muda sinais/cálculos."""
+    chave = os.environ.get("GEMINI_API_KEY")
+    if not chave:
+        return {
+            "status": "NAO_CONFIGURADA",
+            "resumo": "Chave GEMINI_API_KEY não configurada.",
+            "pontos_favoraveis": [],
+            "riscos": []
+        }
+
+    dados = [{
+        "ativo": item.get("ativo"),
+        "sinal_tecnico": item.get("sinal"),
+        "tendencia": item.get("tendencia"),
+        "indice_confluencia": item.get("indice_confluencia"),
+        "rsi": item.get("rsi"),
+        "macd": item.get("macd"),
+        "adx": item.get("adx"),
+        "volatilidade_classificacao": item.get("volatilidade_classificacao"),
+        "volatilidade_pct": item.get("volatilidade_pct")
+    } for item in resultados]
+
+    instrucao = (
+        "Você é um assistente de interpretação de indicadores Forex. "
+        "Analise apenas os dados fornecidos. Não invente cotações, notícias, "
+        "probabilidades ou percentuais. Não recomende executar operações. "
+        "Explique concordâncias, divergências e riscos de volatilidade. "
+        "O índice de confluência é heurístico, não é chance de lucro. "
+        "Responda somente JSON válido com as chaves: resumo (string), "
+        "pontos_favoraveis (lista de strings), riscos (lista de strings). "
+        "Se não houver sinal, diga isso claramente. Dados: "
+        + str(dados)
+    )
+
+    try:
+        resposta = requests.post(
+            GEMINI_URL,
+            headers={
+                "x-goog-api-key": chave,
+                "Content-Type": "application/json"
+            },
+            json={
+                "contents": [{"parts": [{"text": instrucao}]}],
+                "generationConfig": {
+                    "temperature": 0.2,
+                    "maxOutputTokens": 450,
+                    "responseMimeType": "application/json"
+                }
+            },
+            timeout=20
+        )
+        resposta.raise_for_status()
+        corpo = resposta.json()
+        texto = corpo["candidates"][0]["content"]["parts"][0]["text"]
+        import json
+        interpretacao = json.loads(texto)
+        return {
+            "status": "OK",
+            "modelo": "gemini-3.5-flash-lite",
+            "resumo": str(interpretacao.get("resumo", "Análise recebida."))[:1200],
+            "pontos_favoraveis": [str(x)[:300] for x in interpretacao.get("pontos_favoraveis", [])[:5]],
+            "riscos": [str(x)[:300] for x in interpretacao.get("riscos", [])[:5]]
+        }
+    except Exception as erro:
+        logger.warning("Interpretação Gemini indisponível: %s", erro)
+        return {
+            "status": "INDISPONIVEL",
+            "resumo": "A análise técnica foi concluída, mas a interpretação por IA não ficou disponível nesta consulta.",
+            "pontos_favoraveis": [],
+            "riscos": []
+        }
+
+
 def buscar_candles_forex(simbolo, intervalo):
     chave = os.environ.get("TWELVE_DATA_API_KEY")
 
@@ -319,6 +495,13 @@ def analisar_par_forex(simbolo, intervalo="5min", estrategia="WANDER"):
     else:
         sinal = "AGUARDAR"
 
+    volatilidade = calcular_volatilidade(candles, preco)
+    indice_confluencia = calcular_indice_confluencia(
+        sinal, tendencia, preco, ema9, ema21, ema50, rsi, macd, adx
+    )
+    ultima_cotacao_utc = candles[-1]["data"]
+    ultima_cotacao_brt = ultima_cotacao_utc.astimezone(FUSO_BRT)
+
     return {
         "ativo": simbolo,
         "simbolo": simbolo,
@@ -333,7 +516,13 @@ def analisar_par_forex(simbolo, intervalo="5min", estrategia="WANDER"):
         "adx": round(adx, 2),
         "estrategia": estrategia,
         "intervalo": intervalo,
-        "ultima_cotacao": candles[-1]["data"].isoformat(),
+        "ultima_cotacao": ultima_cotacao_utc.isoformat(),
+        "ultima_cotacao_brt": ultima_cotacao_brt.isoformat(),
+        "ultima_cotacao_formatada": ultima_cotacao_brt.strftime("%d/%m/%Y %H:%M:%S"),
+        "indice_confluencia": indice_confluencia,
+        "confianca_tecnica": indice_confluencia,
+        "criterio_confianca": "Índice heurístico de confluência técnica; não representa probabilidade de acerto.",
+        **volatilidade,
         "status": "OK"
     }
 
@@ -341,6 +530,8 @@ def analisar_par_forex(simbolo, intervalo="5min", estrategia="WANDER"):
 def analisar_forex(modo="todos", simbolo="EUR/USD",
                    intervalo="5min", estrategia="WANDER"):
 
+    consulta_utc = datetime.now(timezone.utc)
+    consulta_brt = consulta_utc.astimezone(FUSO_BRT)
     modo = modo.lower().strip()
 
     if modo not in ["todos", "selecionado"]:
@@ -391,7 +582,10 @@ def analisar_forex(modo="todos", simbolo="EUR/USD",
             "tendencia": "INDEFINIDA",
             "alerta": "Não foi possível obter cotações Forex.",
             "resultados": [],
-            "erros": erros
+            "erros": erros,
+            "consulta_em_utc": consulta_utc.isoformat(),
+            "consulta_em_brt": consulta_brt.isoformat(),
+            "ia_analise": {"status": "NAO_EXECUTADA", "resumo": "Sem dados para interpretação."}
         }
 
     if len(direcoes) == 1:
@@ -418,6 +612,8 @@ def analisar_forex(modo="todos", simbolo="EUR/USD",
 
     escolhido = dict(escolhido)
 
+    ia_analise = interpretar_com_ia(resultados)
+
     escolhido.update({
         "status": "OK",
         "modo": modo,
@@ -425,7 +621,11 @@ def analisar_forex(modo="todos", simbolo="EUR/USD",
         "estrategia": estrategia,
         "alerta": alerta,
         "resultados": resultados,
-        "erros": erros
+        "erros": erros,
+        "consulta_em_utc": consulta_utc.isoformat(),
+        "consulta_em_brt": consulta_brt.isoformat(),
+        "consulta_em_brt_formatada": consulta_brt.strftime("%d/%m/%Y %H:%M:%S"),
+        "ia_analise": ia_analise
     })
 
     return escolhido
