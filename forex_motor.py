@@ -238,41 +238,48 @@ def calcular_volatilidade(candles, preco):
 
 def calcular_indice_confluencia(sinal, tendencia, preco, ema9, ema21, ema50, rsi, macd, adx):
     """Pontuação heurística de alinhamento técnico; não é probabilidade de acerto."""
-    if sinal not in ("COMPRA", "VENDA"):
-        return None
+    if sinal not in ("COMPRA", "VENDA", "AGUARDAR"):
+        raise ValueError("Sinal inválido para cálculo de confluência técnica.")
 
-    pontos = 0
-    if sinal == "COMPRA":
-        if tendencia == "ALTA":
+    def pontuar_direcao(direcao):
+        pontos = 0
+        if direcao == "COMPRA":
+            if tendencia == "ALTA":
+                pontos += 25
+            if preco > ema9:
+                pontos += 15
+            if 40 <= rsi <= 65:
+                pontos += 15
+            elif 35 <= rsi < 40 or 65 < rsi <= 70:
+                pontos += 7
+            if macd > 0:
+                pontos += 20
+        else:
+            if tendencia == "BAIXA":
+                pontos += 25
+            if preco < ema9:
+                pontos += 15
+            if 35 <= rsi <= 60:
+                pontos += 15
+            elif 30 <= rsi < 35 or 60 < rsi <= 65:
+                pontos += 7
+            if macd < 0:
+                pontos += 20
+
+        if adx >= 25:
             pontos += 25
-        if preco > ema9:
+        elif adx >= 20:
             pontos += 15
-        if 40 <= rsi <= 65:
-            pontos += 15
-        elif 35 <= rsi < 40 or 65 < rsi <= 70:
-            pontos += 7
-        if macd > 0:
-            pontos += 20
-    else:
-        if tendencia == "BAIXA":
-            pontos += 25
-        if preco < ema9:
-            pontos += 15
-        if 35 <= rsi <= 60:
-            pontos += 15
-        elif 30 <= rsi < 35 or 60 < rsi <= 65:
-            pontos += 7
-        if macd < 0:
-            pontos += 20
+        elif adx >= 15:
+            pontos += 8
 
-    if adx >= 25:
-        pontos += 25
-    elif adx >= 20:
-        pontos += 15
-    elif adx >= 15:
-        pontos += 8
+        return max(0, min(100, int(round(pontos))))
 
-    return max(0, min(100, int(round(pontos))))
+    if sinal == "AGUARDAR":
+        # Mostra o lado tecnicamente mais alinhado, sem transformar isso em sinal de entrada.
+        return max(pontuar_direcao("COMPRA"), pontuar_direcao("VENDA"))
+
+    return pontuar_direcao(sinal)
 
 
 def interpretar_com_ia(resultados):
