@@ -4,6 +4,8 @@ from datetime import datetime, timezone, timedelta
 
 import requests
 
+from modulos_vip import executar_modulos_vip
+
 logger = logging.getLogger("WANDER_ROBOT_FOREX")
 
 API_URL = "https://api.twelvedata.com/time_series"
@@ -430,6 +432,18 @@ def analisar_par_forex(simbolo, intervalo="5min", estrategia="WANDER"):
         raise ValueError("Estratégia inválida.")
 
     candles = buscar_candles_forex(simbolo, intervalo)
+    try:
+        modulos_vip = executar_modulos_vip(candles)
+    except Exception as erro:
+        logger.warning("Modulos VIP indisponiveis para %s: %s", simbolo, erro)
+        modulos_vip = {
+            "status": "INDISPONIVEL",
+            "versao": None,
+            "modulos": {},
+            "erro": str(erro),
+            "aviso": "A analise Forex principal foi mantida sem os modulos VIP."
+        }
+
 
     fechamentos = [c["fechamento"] for c in candles]
 
@@ -530,6 +544,7 @@ def analisar_par_forex(simbolo, intervalo="5min", estrategia="WANDER"):
         "confianca_tecnica": indice_confluencia,
         "criterio_confianca": "Índice heurístico de confluência técnica; não representa probabilidade de acerto.",
         **volatilidade,
+        "modulos_vip": modulos_vip,
         "status": "OK"
     }
 
